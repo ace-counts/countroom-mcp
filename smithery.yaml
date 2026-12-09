@@ -1,0 +1,36 @@
+# Smithery configuration for @countroom/mcp-server
+# Docs: https://smithery.ai/docs/config#smitheryyaml
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required: []
+    properties:
+      countroomApiKey:
+        type: string
+        title: Countroom API Key (Optional)
+        description: >-
+          Optional read-only Countroom API key (cr_live_...) from https://countroom.org/api
+          ($100/mo API Access). Leave blank to use the 3 free public tools immediately
+          (feed status, venue catalog & fees, live preview spreads).
+      countroomBaseUrl:
+        type: string
+        title: Countroom Base URL (Optional)
+        description: Optional override for the Countroom REST API origin.
+        default: https://countroom.org
+  commandFunction: |-
+    (config = {}) => {
+      const env = {};
+      if (config.countroomApiKey) {
+        env.COUNTROOM_API_KEY = config.countroomApiKey;
+      }
+      if (config.countroomBaseUrl) {
+        env.COUNTROOM_BASE_URL = config.countroomBaseUrl;
+      }
+      return {
+        command: 'node',
+        args: ['dist/index.js'],
+        env,
+      };
+    }
+  exampleConfig: {}
