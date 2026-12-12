@@ -21,7 +21,7 @@
     }
   },
   "bin": {
-    "countroom-mcp": "./dist/index.js"
+    "countroom-mcp": "dist/index.js"
   },
   "files": [
     "dist",

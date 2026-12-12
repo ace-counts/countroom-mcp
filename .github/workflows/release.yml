@@ -115,30 +115,39 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Wait for @countroom/mcp-server version to propagate on npm
+      - name: Wait for @countroom/mcp-server version and tarball to propagate on npm
         env:
           TARGET_VERSION: ${{ needs.build-and-verify.outputs.version }}
         run: |
           node --input-type=module - <<'JS'
           const version = process.env.TARGET_VERSION;
           const url = "https://registry.npmjs.org/@countroom%2Fmcp-server";
-          for (let attempt = 1; attempt <= 24; attempt++) {
+          for (let attempt = 1; attempt <= 40; attempt++) {
             try {
               const res = await fetch(url, { headers: { Accept: "application/json" } });
               if (res.ok) {
                 const data = await res.json();
-                if (data.versions && data.versions[version]) {
-                  console.log(`npm confirmed @countroom/mcp-server@${version} on attempt ${attempt}`);
-                  process.exit(0);
+                const entry = data.versions && data.versions[version];
+                const tarball = entry && entry.dist && entry.dist.tarball;
+                if (tarball) {
+                  const tRes = await fetch(tarball, { method: "HEAD" });
+                  if (tRes.ok) {
+                    console.log(`npm confirmed @countroom/mcp-server@${version} metadata + tarball (${tarball}) on attempt ${attempt}`);
+                    process.exit(0);
+                  }
+                  console.log(`Attempt ${attempt}/40: metadata ready, tarball HTTP ${tRes.status} (${tarball})`);
+                } else {
+                  console.log(`Attempt ${attempt}/40: metadata missing ${version}`);
                 }
+              } else {
+                console.log(`Attempt ${attempt}/40: registry HTTP ${res.status} waiting for ${version}`);
               }
-              console.log(`Attempt ${attempt}/24: HTTP ${res.status} waiting for ${version}`);
             } catch (err) {
-              console.log(`Attempt ${attempt}/24: ${err.message}`);
+              console.log(`Attempt ${attempt}/40: ${err.message}`);
             }
-            await new Promise((r) => setTimeout(r, 10_000));
+            await new Promise((r) => setTimeout(r, 15_000));
           }
-          console.error(`Timed out waiting for @countroom/mcp-server@${version} on npm`);
+          console.error(`Timed out waiting for @countroom/mcp-server@${version} tarball on npm`);
           process.exit(1);
           JS
 
