@@ -145,8 +145,16 @@ export interface Leg {
   borrowHourlyRate?: string;
   /** Margin short leg available pool in coins (exact decimal string). */
   borrowPool?: string;
+  /** Margin short leg available borrow pool in USD when >= $100. */
+  borrowAvailUsd?: number;
   openInterestUsd?: number;
   bandUsd?: number;
+  maxOrderQty?: string;
+  maxPositionNotional?: string;
+  delistAt?: number;
+  oiCapped?: boolean;
+  priceFloor?: string;
+  priceCeiling?: string;
   deposit?: "open" | "closed" | "unknown";
   withdraw?: "open" | "closed" | "unknown";
 }
@@ -272,7 +280,7 @@ export type FundingStatsWindow = "1d" | "3d" | "7d" | "14d" | "30d";
 
 export interface FundingStatsQuery {
   window?: FundingStatsWindow;
-  days?: 1 | 3 | 7 | 14 | 30 | 90;
+  days?: 1 | 3 | 7 | 14 | 30;
   venue?: string;
   base?: string;
 }
@@ -696,17 +704,7 @@ export class CountroomClient {
     if (params.window) {
       query.window = params.window;
     } else if (params.days !== undefined) {
-      if (
-        params.days === 1 ||
-        params.days === 3 ||
-        params.days === 7 ||
-        params.days === 14 ||
-        params.days === 30
-      ) {
-        query.window = `${params.days}d`;
-      } else {
-        query.days = params.days;
-      }
+      query.window = `${params.days}d`;
     } else {
       query.window = "7d";
     }
@@ -724,6 +722,10 @@ export class CountroomClient {
     return this.request<unknown>("/api/v1/networks", {
       asset: asset.trim(),
     });
+  }
+
+  getNetworksSummary(): Promise<RequestResult<unknown>> {
+    return this.request<unknown>("/api/v1/networks/summary");
   }
 
   getBorrow(asset: string): Promise<RequestResult<unknown>> {

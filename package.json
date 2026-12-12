@@ -1,7 +1,8 @@
 {
   "name": "@countroom/mcp-server",
   "version": "0.1.0",
-  "description": "Model Context Protocol (MCP) server for Countroom — read-only cross-venue crypto arbitrage spreads, funding rates, margin borrow, L2 order books, transfer networks, and depegs across 55+ CEX, DEX, and RWA venues.",
+  "description": "Model Context Protocol (MCP) server for Countroom — read-only cross-venue crypto arbitrage spreads, funding rates, margin borrow, L2 order books, transfer networks, and depegs across 59 CEX, DEX, and RWA venues.",
+  "mcpName": "io.github.ace-counts/countroom-mcp",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -27,8 +28,12 @@
     "README.md",
     "LICENSE",
     "smithery.yaml",
-    "glama.json"
+    "glama.json",
+    "server.json"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
@@ -51,7 +56,7 @@
   ],
   "author": "Ace <ace@countroom.org>",
   "license": "MIT",
-  "homepage": "https://countroom.org/api",
+  "homepage": "https://countroom.org/mcp",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ace-counts/countroom-mcp.git"

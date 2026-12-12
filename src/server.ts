@@ -29,7 +29,7 @@ const FREE_PUBLIC_TOOLS = [
   {
     name: "countroom_get_status",
     endpoint: "GET /api/v1/status",
-    description: "Live feed health, active feed counts, and server clock across 55+ venues.",
+    description: "Live feed health, active feed counts, and server clock across 59 venues.",
   },
   {
     name: "countroom_get_venues",
@@ -45,8 +45,11 @@ const FREE_PUBLIC_TOOLS = [
   },
 ] as const;
 
+const DEFAULT_LIST_LIMIT = 50;
+
 const API_SPEC_MARKDOWN = `# Countroom Market Data & Arbitrage API — Agent Reference
 
+- **Hosted Remote MCP (zero-install Streamable HTTP):** https://countroom.org/mcp
 - **LLM Integration Guide (canonical):** https://countroom.org/llms-api.txt
 - **OpenAPI 3.1 Schema:** https://countroom.org/openapi.json
 - **API Access & Keys ($100/mo):** https://countroom.org/api
@@ -188,21 +191,82 @@ function filterVenuesCatalog(
   return result;
 }
 
-function applyCleanOnlyFilter(
+function applyCleanOnlyAndLimit(
   response: RowsResponse,
-  cleanOnly?: boolean,
-): RowsResponse & { cleanOnly?: boolean; filteredOut?: number } {
-  if (!cleanOnly) {
-    return response;
-  }
+  options: { cleanOnly?: boolean; limit?: number },
+): RowsResponse & {
+  cleanOnly?: boolean;
+  filteredOut?: number;
+  totalRows?: number;
+  truncated?: boolean;
+} {
   const rows = Array.isArray(response.rows) ? response.rows : [];
-  const cleanRows = rows.filter((row) => isCleanOpportunity(row));
+  let selected = rows;
+  let filteredOut: number | undefined;
+
+  if (options.cleanOnly) {
+    selected = rows.filter((row) => isCleanOpportunity(row));
+    filteredOut = rows.length - selected.length;
+  }
+
+  let totalRows: number | undefined;
+  let truncated: boolean | undefined;
+  if (options.limit !== undefined && selected.length > options.limit) {
+    totalRows = selected.length;
+    truncated = true;
+    selected = selected.slice(0, options.limit);
+  }
+
   return {
     ...response,
-    rows: cleanRows,
-    cleanOnly: true,
-    filteredOut: rows.length - cleanRows.length,
+    rows: selected,
+    ...(options.cleanOnly ? { cleanOnly: true, filteredOut } : {}),
+    ...(truncated ? { totalRows, truncated } : {}),
   };
+}
+
+function capFundingUnfiltered(data: unknown, limit: number): unknown {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return data;
+  }
+  const obj = data as Record<string, unknown>;
+  if (!Array.isArray(obj.rows) || obj.rows.length <= limit) {
+    return data;
+  }
+  const out: Record<string, unknown> = {
+    ...obj,
+    rows: obj.rows.slice(0, limit),
+    totalRows: obj.rows.length,
+    truncated: true,
+    hint: "Pass base='BTC,ETH' to fetch full funding rows for specific assets without truncation.",
+  };
+  delete out.spot;
+  return out;
+}
+
+function capLargeSummaryObject(data: unknown, hint: string): unknown {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return data;
+  }
+  const obj = data as Record<string, unknown>;
+  for (const field of ["assets", "venues", "rows"] as const) {
+    const val = obj[field];
+    if (val && typeof val === "object" && !Array.isArray(val)) {
+      const entries = Object.entries(val as Record<string, unknown>);
+      if (entries.length > DEFAULT_LIST_LIMIT) {
+        entries.sort(([a], [b]) => a.localeCompare(b));
+        const kept = Object.fromEntries(entries.slice(0, DEFAULT_LIST_LIMIT));
+        return {
+          ...obj,
+          [field]: kept,
+          totalEntries: entries.length,
+          truncated: true,
+          hint,
+        };
+      }
+    }
+  }
+  return data;
 }
 
 const COMMON_QUOTE_SUFFIXES = [
@@ -248,23 +312,19 @@ function symbolMatchesBase(symbol: string, rawBase: string): boolean {
 
 function filterFundingStats(
   data: FundingStatsResponse,
-  filters: { venue?: string; base?: string },
+  filters: { venue?: string; base?: string; limit?: number },
 ): FundingStatsResponse {
   const venueFilter = filters.venue?.trim().toLowerCase();
   const baseFilter = filters.base?.trim().toUpperCase();
-  if (!venueFilter && !baseFilter) {
-    return data;
-  }
   if (!data.rows || typeof data.rows !== "object") {
     return data;
   }
 
-  const filteredRows: Record<string, FundingStat> = {};
-  let totalCount = 0;
-  let matchedCount = 0;
+  const allEntries = Object.entries(data.rows);
+  const totalCount = allEntries.length;
+  const matchedKeys: string[] = [];
 
-  for (const [key, stat] of Object.entries(data.rows)) {
-    totalCount++;
+  for (const [key] of allEntries) {
     const parts = key.split(":");
     const keyVenue = parts[0]?.toLowerCase() ?? "";
     const keySymbol = parts.length >= 3 ? parts.slice(2).join(":") : (parts[1] ?? key);
@@ -275,8 +335,29 @@ function filterFundingStats(
     if (baseFilter && !symbolMatchesBase(keySymbol, baseFilter)) {
       continue;
     }
-    filteredRows[key] = stat;
-    matchedCount++;
+    matchedKeys.push(key);
+  }
+
+  matchedKeys.sort();
+  const matchedCount = matchedKeys.length;
+  const capRows = filters.limit ?? DEFAULT_LIST_LIMIT;
+  const shouldCap =
+    filters.limit !== undefined ||
+    (!venueFilter && !baseFilter && matchedKeys.length > capRows);
+
+  let truncated = false;
+  let keptKeys = matchedKeys;
+  if (shouldCap && matchedKeys.length > capRows) {
+    keptKeys = matchedKeys.slice(0, capRows);
+    truncated = true;
+  }
+
+  const filteredRows: Record<string, FundingStat> = {};
+  for (const key of keptKeys) {
+    const stat = data.rows[key];
+    if (stat !== undefined) {
+      filteredRows[key] = stat;
+    }
   }
 
   return {
@@ -284,6 +365,12 @@ function filterFundingStats(
     rows: filteredRows,
     matchedCount,
     totalCount,
+    ...(truncated
+      ? {
+          truncated: true,
+          hint: "Pass base='BTC' and/or venue='binance' to filter funding stats without truncation.",
+        }
+      : {}),
   };
 }
 
@@ -401,7 +488,7 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
     {
       title: "Get Feed Status",
       description:
-        "Get live feed health, server clock (Unix ms), and active venue/market instrument counts across 55+ CEX, DEX, and RWA venues. Public endpoint — works with zero API key.",
+        "Get live feed health, server clock (Unix ms), and active venue/market instrument counts across 59 CEX, DEX, and RWA venues. Public endpoint — works with zero API key.",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -483,7 +570,7 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
     {
       title: "Get Live Arbitrage Spreads",
       description:
-        "Query filtered live arbitrage opportunities across 55+ venues via GET /api/v1/rows. Provide one selector: base, venue, market (<venue>:<market>:<symbol>), or unusual (1..500). Exact decimal strings and strict nulls are preserved. Set cleanOnly=true to filter out blocking flags and confirmed coin mismatches. Requires COUNTROOM_API_KEY.",
+        "Query filtered live arbitrage opportunities across 59 venues via GET /api/v1/rows. Provide one selector: base, venue, market (<venue>:<market>:<symbol>), or unusual (1..500). Exact decimal strings and strict nulls are preserved. Set cleanOnly=true to filter out blocking flags and confirmed coin mismatches. Requires COUNTROOM_API_KEY.",
       inputSchema: {
         base: z
           .string()
@@ -541,7 +628,7 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
       }
       return runTool(async () => {
         const res = await client.getRows({ base, venue, market, unusual, limit });
-        return jsonToolResult(applyCleanOnlyFilter(res.data, cleanOnly));
+        return jsonToolResult(applyCleanOnlyAndLimit(res.data, { cleanOnly, limit }));
       });
     },
   );
@@ -567,17 +654,24 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
           .describe(
             `When true, strips rows carrying any blocking flag (${BLOCKING_FLAGS.join(", ")}) or identity.verdict === "different".`,
           ),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(500)
+          .optional()
+          .describe("Optional maximum rows returned (1..500)."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ base, cleanOnly }) => {
+    async ({ base, cleanOnly, limit }) => {
       if (!client.hasApiKey()) {
         return missingApiKeyResult("countroom_get_opportunities");
       }
       return runTool(async () => {
         const res = await client.getOpportunities(base);
         return jsonToolResult({
-          ...applyCleanOnlyFilter(res.data, cleanOnly),
+          ...applyCleanOnlyAndLimit(res.data, { cleanOnly, limit }),
           _cache: { status: res.status, fromCache: res.fromCache },
         });
       });
@@ -592,7 +686,7 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
     {
       title: "Get Live Perpetual Funding Rates",
       description:
-        "Fetch live predicted perpetual funding rates, open interest, borrow rates, and spot carry legs via GET /api/v1/funding (ETag / 304 cached). Use spot='shared' to deduplicate spot lists into a shared top-level spot[] table. Requires COUNTROOM_API_KEY.",
+        "Fetch live predicted perpetual funding rates, open interest, borrow rates, and spot carry legs via GET /api/v1/funding (ETag / 304 cached). Pass base (e.g. 'BTC,ETH') for targeted quotes, or omit base to sample the shared table. Requires COUNTROOM_API_KEY.",
       inputSchema: {
         base: z
           .string()
@@ -610,17 +704,28 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
           .nonnegative()
           .optional()
           .describe("Optional prior version token for incremental delta responses when spot='shared'."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Optional maximum rows when querying unfiltered funding (default 50, max 200)."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ base, spot, since }) => {
+    async ({ base, spot, since, limit }) => {
       if (!client.hasApiKey()) {
         return missingApiKeyResult("countroom_get_funding");
       }
       return runTool(async () => {
-        const res = await client.getFunding({ base, spot, since });
+        const effectiveSpot = base ? spot : (spot ?? "shared");
+        const res = await client.getFunding({ base, spot: effectiveSpot, since });
+        const payload = base
+          ? res.data
+          : capFundingUnfiltered(res.data, limit ?? DEFAULT_LIST_LIMIT);
         return jsonToolResult({
-          data: res.data,
+          data: payload,
           _cache: { status: res.status, fromCache: res.fromCache },
         });
       });
@@ -635,7 +740,7 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
     {
       title: "Get Historical Funding Statistics",
       description:
-        "Fetch historical predicted funding mean, median, per-day rates, and threshold hit counts via GET /api/v1/funding/stats (History bucket: 1 req/s, burst 3). Supports days (7|30|90, plus 1|3|14) or window (1d|3d|7d|14d|30d) and optional venue/base filtering. Requires COUNTROOM_API_KEY.",
+        "Fetch historical predicted funding mean, median, per-day rates, and threshold hit counts via GET /api/v1/funding/stats (History bucket: 1 req/s, burst 3). Supports window ('1d'|'3d'|'7d'|'14d'|'30d') or days (1|3|7|14|30) and optional venue/base filters. Requires COUNTROOM_API_KEY.",
       inputSchema: {
         days: z
           .union([
@@ -644,10 +749,9 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
             z.literal(7),
             z.literal(14),
             z.literal(30),
-            z.literal(90),
           ])
           .optional()
-          .describe("Lookback window in days (7, 30, or 90; 1/3/7/14/30 map to server window 1d/3d/7d/14d/30d; default 7)."),
+          .describe("Lookback window in days (1, 3, 7, 14, or 30; maps to server window 1d..30d; default 7)."),
         window: z
           .enum(["1d", "3d", "7d", "14d", "30d"])
           .optional()
@@ -664,16 +768,23 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
           .min(1)
           .optional()
           .describe("Optional canonical base ticker filter applied to stats rows (e.g. 'BTC', 'ETH')."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Optional maximum entries when unfiltered (default 50, max 200)."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ days, window, venue, base }) => {
+    async ({ days, window, venue, base, limit }) => {
       if (!client.hasApiKey()) {
         return missingApiKeyResult("countroom_get_funding_stats");
       }
       return runTool(async () => {
         const res = await client.getFundingStats({ days, window, venue, base });
-        return jsonToolResult(filterFundingStats(res.data, { venue, base }));
+        return jsonToolResult(filterFundingStats(res.data, { venue, base, limit }));
       });
     },
   );
@@ -713,21 +824,22 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
   );
 
   // ---------------------------------------------------------------------------
-  // 9. PRIVATE: countroom_get_networks (GET /api/v1/networks?asset=)
+  // 9. PRIVATE: countroom_get_networks (GET /api/v1/networks or /networks/summary)
   // ---------------------------------------------------------------------------
   server.registerTool(
     "countroom_get_networks",
     {
       title: "Get Transfer Networks & Contract Addresses",
       description:
-        "Fetch per-exchange deposit/withdrawal chains, open/closed status, exact decimal withdraw fees, min withdraw amounts, and token contract addresses for an asset via GET /api/v1/networks?asset=<ASSET>. Requires COUNTROOM_API_KEY.",
+        "Fetch per-exchange deposit/withdrawal chains, open/closed status, exact decimal withdraw fees, min withdraw amounts, and token contract addresses via GET /api/v1/networks?asset=<ASSET> (or /api/v1/networks/summary when asset is omitted). Requires COUNTROOM_API_KEY.",
       inputSchema: {
         asset: z
           .string()
           .trim()
           .min(1)
           .max(40)
-          .describe("Canonical asset ticker (e.g. 'USDT', 'BTC', 'ETH', 'ARB')."),
+          .optional()
+          .describe("Canonical asset ticker (e.g. 'USDT', 'BTC', 'ETH', 'ARB'). Omit for compact summary."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -736,8 +848,17 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
         return missingApiKeyResult("countroom_get_networks");
       }
       return runTool(async () => {
-        const res = await client.getNetworks(asset);
-        return jsonToolResult(res.data);
+        if (asset) {
+          const res = await client.getNetworks(asset);
+          return jsonToolResult(res.data);
+        }
+        const res = await client.getNetworksSummary();
+        return jsonToolResult(
+          capLargeSummaryObject(
+            res.data,
+            "Pass asset='BTC' (or another ticker) for full per-network deposit/withdrawal fees and contract addresses.",
+          ),
+        );
       });
     },
   );
@@ -829,7 +950,7 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
     {
       title: "Search Listed Instruments",
       description:
-        "Search listed instruments across all 55+ venues by ticker, symbol, venue, or market via GET /api/v1/instruments/search. Returns canonical <venue>:<market>:<symbol> keys and price multipliers. Requires COUNTROOM_API_KEY.",
+        "Search listed instruments across all 59 venues by ticker, symbol, venue, or market via GET /api/v1/instruments/search. Returns canonical <venue>:<market>:<symbol> keys and price multipliers. Requires COUNTROOM_API_KEY.",
       inputSchema: {
         q: z
           .string()

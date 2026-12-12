@@ -515,6 +515,11 @@ describe("Countroom MCP Server (InMemoryTransport roundtrip & all 12 tools)", ()
             asset: url.searchParams.get("asset"),
             venues: { binance: [{ network: "ARB", withdrawFee: "0.00010000" }] },
           });
+        case "/api/v1/networks/summary":
+          return jsonResponse({
+            ts: 1,
+            assets: { BTC: { binance: { deposit: "open", withdraw: "open" } } },
+          });
         case "/api/v1/borrow/summary":
           return jsonResponse({
             ts: 1,
@@ -630,12 +635,22 @@ describe("Countroom MCP Server (InMemoryTransport roundtrip & all 12 tools)", ()
       expect(booksData.buy.bids[0]).toEqual(["68420.10", "0.5000"]);
       expect(booksData.sell).toBeNull();
 
-      // Networks
+      // Networks (asset-specific + omitted-asset summary)
       const networks = await mcpClient.callTool({
         name: "countroom_get_networks",
         arguments: { asset: "ETH" },
       });
       expect(networks.isError).toBe(false);
+
+      const networksSummary = await mcpClient.callTool({
+        name: "countroom_get_networks",
+        arguments: {},
+      });
+      expect(networksSummary.isError).toBe(false);
+      const networksSummaryData = parseFirstTextContent(networksSummary as never) as {
+        assets: Record<string, unknown>;
+      };
+      expect(Object.keys(networksSummaryData.assets)).toEqual(["BTC"]);
 
       // Borrow summary (omitted asset) + venue filter
       const borrowSummary = await mcpClient.callTool({
@@ -702,6 +717,101 @@ describe("Countroom MCP Server (InMemoryTransport roundtrip & all 12 tools)", ()
       expect(errData.status).toBe(400);
       expect(errData.error).toBe("asset is not on the Depegs list");
       expect(errData.reason).toBeNull();
+    } finally {
+      await close();
+    }
+  });
+
+  it("enforces Hosted MCP schema parity (opportunities limit, funding unfiltered cap, funding_stats days<=30, limit)", async () => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/v1/opportunities") {
+        return jsonResponse({
+          ts: 1,
+          total: 3,
+          rows: [
+            makeFixtureOpportunity({ id: "btc-1" }),
+            makeFixtureOpportunity({ id: "btc-2" }),
+            makeFixtureOpportunity({ id: "btc-3" }),
+          ],
+        });
+      }
+      if (url.pathname === "/api/v1/funding") {
+        return jsonResponse({
+          version: 99,
+          rows: Array.from({ length: 10 }, (_, i) => ({ venue: "binance", symbol: `C${i}USDT`, rate: 0.0001 })),
+          spot: [[{ venue: "binance", symbol: "BTCUSDT" }]],
+        });
+      }
+      if (url.pathname === "/api/v1/funding/stats") {
+        return jsonResponse({
+          window: url.searchParams.get("window"),
+          hours: 168,
+          rows: {
+            "binance:perp:BTCUSDT": { mean: 0.0001, median: 0.0001, hours: 168 },
+            "binance:perp:ETHUSDT": { mean: 0.0002, median: 0.0002, hours: 168 },
+            "bybit:perp:SOLUSDT": { mean: 0.0003, median: 0.0003, hours: 168 },
+          },
+        });
+      }
+      return textResponse("not found", 404);
+    });
+
+    const client = new CountroomClient({ apiKey: TEST_API_KEY, fetch: fetchMock });
+    const { mcpClient, close } = await createConnectedMcpPair(client);
+
+    try {
+      // opportunities supports limit and sets totalRows/truncated
+      const opps = await mcpClient.callTool({
+        name: "countroom_get_opportunities",
+        arguments: { base: "BTC", limit: 2 },
+      });
+      const oppsData = parseFirstTextContent(opps as never) as {
+        rows: Opportunity[];
+        totalRows: number;
+        truncated: boolean;
+      };
+      expect(oppsData.rows).toHaveLength(2);
+      expect(oppsData.totalRows).toBe(3);
+      expect(oppsData.truncated).toBe(true);
+
+      // funding unfiltered defaults to spot=shared and enforces limit
+      const fund = await mcpClient.callTool({
+        name: "countroom_get_funding",
+        arguments: { limit: 3 },
+      });
+      const fundData = parseFirstTextContent(fund as never) as {
+        data: { rows: unknown[]; totalRows: number; truncated: boolean; spot?: unknown };
+      };
+      expect(fundData.data.rows).toHaveLength(3);
+      expect(fundData.data.totalRows).toBe(10);
+      expect(fundData.data.truncated).toBe(true);
+      expect(fundData.data.spot).toBeUndefined();
+
+      // funding_stats supports limit and rejects days: 90 via schema validation
+      const stats = await mcpClient.callTool({
+        name: "countroom_get_funding_stats",
+        arguments: { days: 7, limit: 2 },
+      });
+      const statsData = parseFirstTextContent(stats as never) as {
+        rows: Record<string, unknown>;
+        matchedCount: number;
+        totalCount: number;
+        truncated: boolean;
+      };
+      expect(Object.keys(statsData.rows)).toHaveLength(2);
+      expect(statsData.matchedCount).toBe(3);
+      expect(statsData.totalCount).toBe(3);
+      expect(statsData.truncated).toBe(true);
+
+      const invalidDays = await mcpClient.callTool({
+        name: "countroom_get_funding_stats",
+        arguments: { days: 90 },
+      });
+      expect(invalidDays.isError).toBe(true);
+      const invalidText =
+        (invalidDays.content as Array<{ type: string; text?: string }>)?.[0]?.text ?? "";
+      expect(invalidText).toContain("days");
     } finally {
       await close();
     }

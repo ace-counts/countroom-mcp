@@ -1,0 +1,43 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.ace-counts/countroom-mcp",
+  "description": "Read-only live crypto arbitrage spreads, L2 order-book depth, normalized perpetual funding rates, and deposit/withdrawal status across 59 CEX, Perp DEX & RWA venues.",
+  "repository": {
+    "url": "https://github.com/ace-counts/countroom-mcp",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "websiteUrl": "https://countroom.org/mcp",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://countroom.org/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer token for Countroom API Access (format: Bearer cr_live_...)",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@countroom/mcp-server",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "COUNTROOM_API_KEY",
+          "description": "Optional Countroom API Access Bearer key (cr_live_...) for full 59-venue live data; public status, venue catalog, and masked preview work without a key.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

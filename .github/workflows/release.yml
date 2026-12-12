@@ -1,0 +1,244 @@
+name: Release to npm
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      verify_only:
+        description: "Skip publish and only run post-release npm availability verification"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: Build, Test & Verify Package Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Verify package.json, server.json, and tag versions align
+        id: meta
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          SERVER_VER=$(node -p "require('./server.json').version")
+          PKG_VER=$(node -p "require('./server.json').packages[0].version")
+          echo "package.json version: $VERSION"
+          if [ "$VERSION" != "$SERVER_VER" ] || [ "$VERSION" != "$PKG_VER" ]; then
+            echo "Version mismatch between package.json ($VERSION) and server.json ($SERVER_VER / $PKG_VER)" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            EXPECTED="v${VERSION}"
+            if [ "${GITHUB_REF_NAME}" != "$EXPECTED" ]; then
+              echo "Tag ${GITHUB_REF_NAME} does not match expected ${EXPECTED}" >&2
+              exit 1
+            fi
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install, typecheck, build, test, and dry-run pack
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
+          npm pack --dry-run
+          node --input-type=module -e "import { SERVER_VERSION } from './dist/server.js'; if (SERVER_VERSION !== '${{ steps.meta.outputs.version }}') { console.error('SERVER_VERSION mismatch:', SERVER_VERSION); process.exit(1); }"
+
+      - name: Pack tarball for GitHub Release artifact
+        run: |
+          mkdir -p artifacts
+          npm pack --pack-destination artifacts
+
+      - name: Upload packed tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-package-tarball
+          path: artifacts/*.tgz
+
+  publish-npm:
+    name: Publish to npm (OIDC Trusted Publisher)
+    needs: build-and-verify
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@countroom/mcp-server
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # Native npm OIDC Trusted Publishing requires npm >= 11.5.1 and omits registry-url
+      # so no empty NODE_AUTH_TOKEN entry is written to .npmrc.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Ensure npm >= 11.5.1 for native OIDC Trusted Publishing
+        run: |
+          npm --version
+          node -e "const [maj, min, pat] = require('child_process').execSync('npm --version').toString().trim().split('.').map(Number); if (maj < 11 || (maj === 11 && min < 5) || (maj === 11 && min === 5 && pat < 1)) process.exit(1);" || npm install -g npm@latest
+          npm --version
+
+      - name: Install, build, and test
+        run: |
+          npm ci
+          npm run build
+          npm test
+
+      - name: Publish @countroom/mcp-server via OIDC with provenance
+        run: npm publish --provenance --access public
+
+  verify-npm:
+    name: Verify npm Availability & npx Clean Execution
+    needs: [build-and-verify, publish-npm]
+    if: ${{ always() && needs.build-and-verify.result == 'success' && (needs.publish-npm.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.verify_only)) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Wait for @countroom/mcp-server version to propagate on npm
+        env:
+          TARGET_VERSION: ${{ needs.build-and-verify.outputs.version }}
+        run: |
+          node --input-type=module - <<'JS'
+          const version = process.env.TARGET_VERSION;
+          const url = "https://registry.npmjs.org/@countroom%2Fmcp-server";
+          for (let attempt = 1; attempt <= 24; attempt++) {
+            try {
+              const res = await fetch(url, { headers: { Accept: "application/json" } });
+              if (res.ok) {
+                const data = await res.json();
+                if (data.versions && data.versions[version]) {
+                  console.log(`npm confirmed @countroom/mcp-server@${version} on attempt ${attempt}`);
+                  process.exit(0);
+                }
+              }
+              console.log(`Attempt ${attempt}/24: HTTP ${res.status} waiting for ${version}`);
+            } catch (err) {
+              console.log(`Attempt ${attempt}/24: ${err.message}`);
+            }
+            await new Promise((r) => setTimeout(r, 10_000));
+          }
+          console.error(`Timed out waiting for @countroom/mcp-server@${version} on npm`);
+          process.exit(1);
+          JS
+
+      - name: Run npx -y @countroom/mcp-server in clean env and test public tools
+        env:
+          TARGET_VERSION: ${{ needs.build-and-verify.outputs.version }}
+        run: |
+          mkdir -p /tmp/npx-verify
+          cd /tmp/npx-verify
+          node --input-type=module - <<'JS'
+          import { spawn } from "node:child_process";
+          import assert from "node:assert/strict";
+
+          const version = process.env.TARGET_VERSION;
+          const child = spawn("npx", ["-y", `@countroom/mcp-server@${version}`], {
+            stdio: ["pipe", "pipe", "pipe"],
+            env: { ...process.env, COUNTROOM_API_KEY: "" },
+          });
+
+          let buf = "";
+          let stderr = "";
+          const pending = new Map();
+          child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+          child.stdout.on("data", (d) => {
+            buf += d.toString("utf8");
+            let idx;
+            while ((idx = buf.indexOf("\n")) !== -1) {
+              const line = buf.slice(0, idx).trim();
+              buf = buf.slice(idx + 1);
+              if (!line) continue;
+              const msg = JSON.parse(line);
+              if (msg.id !== undefined && pending.has(msg.id)) {
+                pending.get(msg.id)(msg);
+                pending.delete(msg.id);
+              }
+            }
+          });
+
+          let seq = 1;
+          const rpc = (method, params) => new Promise((res, rej) => {
+            const id = seq++;
+            const t = setTimeout(() => rej(new Error(`Timeout on ${method}: ${stderr}`)), 30_000);
+            pending.set(id, (msg) => { clearTimeout(t); res(msg); });
+            child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+          });
+
+          try {
+            const init = await rpc("initialize", {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              clientInfo: { name: "npm-post-release-verifier", version: "0.1.0" },
+            });
+            assert.equal(init.result.serverInfo.name, "@countroom/mcp-server");
+            assert.equal(init.result.serverInfo.version, version);
+            child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+            const tools = await rpc("tools/list", {});
+            assert.equal(tools.result.tools.length, 12);
+
+            const st = await rpc("tools/call", { name: "countroom_get_status", arguments: {} });
+            assert.equal(st.result.isError, false);
+            const stData = JSON.parse(st.result.content[0].text);
+            assert.ok(["live", "delayed", "down"].includes(stData.state));
+
+            const vn = await rpc("tools/call", { name: "countroom_get_venues", arguments: { liveOnly: true } });
+            assert.equal(vn.result.isError, false);
+            const vnData = JSON.parse(vn.result.content[0].text);
+            assert.ok(vnData.count >= 50);
+
+            const pv = await rpc("tools/call", { name: "countroom_get_preview_spreads", arguments: {} });
+            assert.equal(pv.result.isError, false);
+            const pvData = JSON.parse(pv.result.content[0].text);
+            assert.ok(Array.isArray(pvData.rows));
+
+            console.log(`Verified npx @countroom/mcp-server@${version}: state=${stData.state} venues=${vnData.count} preview_rows=${pvData.rows.length}`);
+          } finally {
+            child.kill();
+          }
+          JS
+
+  github-release:
+    name: Create GitHub Release
+    needs: [build-and-verify, publish-npm, verify-npm]
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download packed tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: npm-package-tarball
+          path: artifacts/
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" artifacts/*.tgz \
+            --title "@countroom/mcp-server ${GITHUB_REF_NAME}" \
+            --generate-notes
