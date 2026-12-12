@@ -6,7 +6,7 @@
     "url": "https://github.com/ace-counts/countroom-mcp",
     "source": "github"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "websiteUrl": "https://countroom.org/mcp",
   "remotes": [
     {
@@ -26,7 +26,7 @@
     {
       "registryType": "npm",
       "identifier": "@countroom/mcp-server",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "transport": {
         "type": "stdio"
       },

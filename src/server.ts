@@ -15,7 +15,7 @@ import {
 } from "./client.js";
 
 export const SERVER_NAME = "@countroom/mcp-server";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.1.1";
 export const API_SPEC_RESOURCE_URI = "countroom://api-spec";
 
 const READ_ONLY_ANNOTATIONS = {

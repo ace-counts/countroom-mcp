@@ -1,6 +1,6 @@
 {
   "name": "@countroom/mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Model Context Protocol (MCP) server for Countroom — read-only cross-venue crypto arbitrage spreads, funding rates, margin borrow, L2 order books, transfer networks, and depegs across 59 CEX, DEX, and RWA venues.",
   "mcpName": "io.github.ace-counts/countroom-mcp",
   "type": "module",

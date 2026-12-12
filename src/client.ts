@@ -1,6 +1,6 @@
 export const DEFAULT_BASE_URL = "https://countroom.org";
 
-export const USER_AGENT = "countroom-mcp/0.1.0";
+export const USER_AGENT = "countroom-mcp/0.1.1";
 
 /**
  * Safety flags from Countroom's API contract (https://countroom.org/llms-api.txt)
