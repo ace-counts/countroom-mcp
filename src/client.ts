@@ -99,6 +99,7 @@ export interface PreviewLeg {
 }
 
 export interface PreviewRow {
+  ticket?: string;
   kind: string;
   buy: PreviewLeg;
   sell: PreviewLeg;

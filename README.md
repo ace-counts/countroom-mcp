@@ -9,19 +9,55 @@ Official **Model Context Protocol (MCP)** server for [Countroom](https://countro
 
 - **Read-only by design:** No trading endpoints, no exchange trading keys accepted.
 - **Two ways to connect:**
-  1. **Zero-install Hosted Remote MCP** at `https://countroom.org/mcp` (Streamable HTTP, included in API Access `$100/mo` — no Node.js or npm required).
+  1. **Zero-install Hosted Remote MCP** at `https://countroom.org/mcp` (Streamable HTTP with automatic **OAuth 2.1 + PKCE** browser sign-in, or optional `Bearer cr_live_...` for headless/CI — included in API Access `$100/mo`, no Node.js or npm required).
   2. **Local stdio package (`@countroom/mcp-server`)** — 3 public tools work immediately with **no API key** (`status`, `venues` with verified default fees, and live masked `preview` spreads), plus all 9 full market-data tools when `COUNTROOM_API_KEY` is set.
 - **Quota-friendly:** Built-in `ETag` / `If-None-Match` (`304 Not Modified`) caching and bounded `Retry-After` handling for `429 key_rate` / `key_history_rate`.
 - **Precision-first:** Preserves exact venue decimal strings and strict `null` provenance (unverified fees and missing data are always `null`, never `0`).
 
 ---
 
-## Option 1: Hosted Remote MCP (Recommended — Zero Install)
+## Option 1: Hosted Remote MCP (Recommended — Zero Install, OAuth 2.1)
 
-If you already have a Countroom **API Access ($100/mo)** key (`cr_live_...`), connect directly over Streamable HTTP with zero local packages:
+Connect Cursor, Claude Code, Claude.ai / Desktop, Windsurf, or VS Code directly to **`https://countroom.org/mcp`** with **zero local packages and zero manual API key header** — automatic **OAuth 2.1 + PKCE + Dynamic Client Registration** (`scope: mcp:read`) handles browser sign-in and lets you revoke connected apps anytime in [Account → API](https://countroom.org/account?tab=api). Included in standalone **API Access ($100/mo)**.
 
 - **Endpoint:** `https://countroom.org/mcp`
-- **Setup guide (Claude Code, Cursor, Windsurf, Codex, Antigravity):** [https://countroom.org/mcp](https://countroom.org/mcp)
+- **Setup guide:** [https://countroom.org/mcp](https://countroom.org/mcp)
+- **Public unauthenticated catalog:** [https://countroom.org/.well-known/mcp/server-card.json](https://countroom.org/.well-known/mcp/server-card.json) · [/.well-known/mcp.json](https://countroom.org/.well-known/mcp.json)
+- **OAuth 2.1 discovery:** [/.well-known/oauth-protected-resource](https://countroom.org/.well-known/oauth-protected-resource) · [/.well-known/oauth-authorization-server](https://countroom.org/.well-known/oauth-authorization-server)
+
+**Claude Code (automatic browser OAuth 2.1):**
+
+```bash
+claude mcp add --transport http countroom https://countroom.org/mcp
+```
+
+**Cursor (`.cursor/mcp.json` — or one-click install via `cursor://anysphere.cursor-deeplink/mcp/install?name=countroom&config=eyJ1cmwiOiJodHRwczovL2NvdW50cm9vbS5vcmcvbWNwIn0=`):**
+
+```json
+{
+  "mcpServers": {
+    "countroom": {
+      "url": "https://countroom.org/mcp"
+    }
+  }
+}
+```
+
+**Claude.ai / Claude Desktop:** `Settings -> Connectors -> Add custom connector` → Name `Countroom`, URL `https://countroom.org/mcp`.
+
+**Windsurf / VS Code:**
+
+```json
+{
+  "mcpServers": {
+    "countroom": {
+      "serverUrl": "https://countroom.org/mcp"
+    }
+  }
+}
+```
+
+**Headless / CI / Codex (manual Bearer API key, no browser):**
 
 ```bash
 claude mcp add --transport http countroom \
@@ -33,22 +69,9 @@ claude mcp add --transport http countroom \
 
 ## Option 2: Local stdio MCP Server (Zero-Key Public Mode)
 
-### From GitHub (available now, before npm publish)
-
 Requires **Node.js 20+**.
 
-```bash
-git clone https://github.com/ace-counts/countroom-mcp.git
-cd countroom-mcp
-git checkout fea4ec24f749c46033f783a16d6c3ecd43cc8083
-npm ci
-npm run build
-node dist/index.js
-```
-
-Point your MCP client at the built script (`command: "node"`, `args: ["/path/to/countroom-mcp/dist/index.js"]`).
-
-### Via `npx` from npm (once `0.1.0` is published)
+### Via `npx` from npm (recommended)
 
 ```bash
 npx -y @countroom/mcp-server
@@ -56,11 +79,23 @@ npx -y @countroom/mcp-server
 
 To unlock all 9 full market-data tools (live spreads, opportunities, funding, L2 books, transfer networks, margin borrow, depegs, and instrument search), subscribe to **API Access ($100/mo)** at **[https://countroom.org/api](https://countroom.org/api)** and set `COUNTROOM_API_KEY=cr_live_...`.
 
+### From GitHub (source build)
+
+```bash
+git clone https://github.com/ace-counts/countroom-mcp.git
+cd countroom-mcp
+npm ci
+npm run build
+node dist/index.js
+```
+
+Point your MCP client at the built script (`command: "node"`, `args: ["/path/to/countroom-mcp/dist/index.js"]`), or check out a specific commit/tag for reproducible builds.
+
 ---
 
 ## Local stdio Client Setup (via `npx`)
 
-All configurations below work **immediately with no API key** once published on npm (omit the `env` block, or add `COUNTROOM_API_KEY` when you have one). Before npm publish, replace `command`/`args` with `"node"` and `["/absolute/path/to/countroom-mcp/dist/index.js"]`, or use the Hosted Remote MCP at `https://countroom.org/mcp`.
+All configurations below work **immediately with no API key** (omit the `env` block for the 3 public tools, or add `COUNTROOM_API_KEY` for all 12 tools). For zero-install browser OAuth 2.1, use the Hosted Remote MCP at `https://countroom.org/mcp` above.
 
 ### Claude Desktop
 
@@ -220,9 +255,10 @@ const server = createCountroomMcpServer(client);
 
 ## Documentation & Links
 
-- **Hosted Remote MCP Setup:** [https://countroom.org/mcp](https://countroom.org/mcp)
+- **Hosted Remote MCP Setup (OAuth 2.1 + Bearer):** [https://countroom.org/mcp](https://countroom.org/mcp)
+- **MCP Server Card (public catalog):** [https://countroom.org/.well-known/mcp/server-card.json](https://countroom.org/.well-known/mcp/server-card.json)
 - **API Access & Keys:** [https://countroom.org/api](https://countroom.org/api)
-- **Python SDK (`countroom`):** [https://github.com/ace-counts/countroom-python](https://github.com/ace-counts/countroom-python)
+- **Python SDK (`countroom`):** [PyPI](https://pypi.org/project/countroom/) · [GitHub](https://github.com/ace-counts/countroom-python)
 - **LLM API Specification (incl. `/api/v2/ws` protocol):** [https://countroom.org/llms-api.txt](https://countroom.org/llms-api.txt)
 - **OpenAPI 3.1 Schema:** [https://countroom.org/openapi.json](https://countroom.org/openapi.json)
 - **Source Code:** [https://github.com/ace-counts/countroom-mcp](https://github.com/ace-counts/countroom-mcp)

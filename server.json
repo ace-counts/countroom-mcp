@@ -15,8 +15,8 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Bearer token for Countroom API Access (format: Bearer cr_live_...)",
-          "isRequired": true,
+          "description": "Optional when using OAuth 2.1 automatic browser login (Cursor, Claude, Windsurf, VS Code). For headless/CI clients, pass a Countroom API Access ($100/mo) Bearer token: Bearer cr_live_<64 hex>",
+          "isRequired": false,
           "isSecret": true
         }
       ]

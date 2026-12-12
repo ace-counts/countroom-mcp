@@ -49,15 +49,19 @@ const DEFAULT_LIST_LIMIT = 50;
 
 const API_SPEC_MARKDOWN = `# Countroom Market Data & Arbitrage API — Agent Reference
 
-- **Hosted Remote MCP (zero-install Streamable HTTP):** https://countroom.org/mcp
+- **Hosted Remote MCP (zero-install Streamable HTTP, OAuth 2.1 + PKCE):** https://countroom.org/mcp
+- **MCP Server Card (public unauthenticated catalog):** https://countroom.org/.well-known/mcp/server-card.json
+- **OAuth 2.1 Metadata:** https://countroom.org/.well-known/oauth-protected-resource · https://countroom.org/.well-known/oauth-authorization-server
 - **LLM Integration Guide (canonical):** https://countroom.org/llms-api.txt
 - **OpenAPI 3.1 Schema:** https://countroom.org/openapi.json
 - **API Access & Keys ($100/mo):** https://countroom.org/api
+- **Connected Apps & Keys:** https://countroom.org/account?tab=api
 - **REST Base URL:** https://countroom.org
 - **WebSocket Stream:** wss://countroom.org/api/v2/ws
 
 ## Access Tiers
-- **Free Public Endpoints (no API key required):** \`/api/v1/status\`, \`/api/v1/venues\`, \`/api/v1/preview\`.
+- **Hosted Remote MCP (\`https://countroom.org/mcp\`):** Supports zero-key **OAuth 2.1 + PKCE (S256) + Dynamic Client Registration** (\`scope: mcp:read\`) for Cursor, Claude Code, Claude.ai / Desktop, Windsurf, and VS Code, plus optional \`Authorization: Bearer cr_live_...\` for headless/CI scripts. Requires an active **API Access ($100/mo)** subscription; public tool metadata is served unauthenticated at \`/.well-known/mcp/server-card.json\` and \`/.well-known/mcp.json\`.
+- **Local stdio MCP (\`@countroom/mcp-server\`) Free Public Mode (no API key required):** \`/api/v1/status\`, \`/api/v1/venues\`, \`/api/v1/preview\`.
 - **Full Market Data (requires \`COUNTROOM_API_KEY=cr_live_...\`):** spreads (\`/api/v1/rows\`, \`/api/v1/opportunities?base=\`), funding (\`/api/v1/funding\`, \`/api/v1/funding/stats\`), L2 order books (\`/api/v1/books\`), transfer networks (\`/api/v1/networks\`), margin borrow (\`/api/v1/borrow\`), depegs (\`/api/v1/depegs\`), and instrument search (\`/api/v1/instruments/search\`).
 - Countroom is strictly **read-only** — no trading endpoints exist and no exchange keys are ever accepted.
 
