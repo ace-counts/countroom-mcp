@@ -247,6 +247,7 @@ describe("CountroomClient HTTP, ETag cache, and retry invariants", () => {
 
   it("correctly evaluates isCleanOpportunity across every blocking flag and identity verdict", () => {
     expect(isCleanOpportunity(makeFixtureOpportunity())).toBe(true);
+    expect(isCleanOpportunity(makeFixtureOpportunity({ kind: "cfd" }))).toBe(true);
     expect(
       isCleanOpportunity(
         makeFixtureOpportunity({ identity: { verdict: "unknown" }, flags: ["low_oi"] }),
@@ -812,6 +813,274 @@ describe("Countroom MCP Server (InMemoryTransport roundtrip & all 12 tools)", ()
       const invalidText =
         (invalidDays.content as Array<{ type: string; text?: string }>)?.[0]?.text ?? "";
       expect(invalidText).toContain("days");
+    } finally {
+      await close();
+    }
+  });
+
+  it("filters and caps real borrow.Summary nested assets map by venue without leaking other venues", async () => {
+    const summaryAssets: Record<string, Record<string, unknown>> = {
+      ONLY_OKX: {
+        okx: { hourlyRate: "0.00004000", poolKnown: true, pool: "500" },
+      },
+    };
+    for (let i = 0; i < 65; i++) {
+      const coin = `COIN${String(i).padStart(2, "0")}`;
+      summaryAssets[coin] = {
+        binance: { hourlyRate: "0.00001250", poolKnown: false, marginType: "cross" },
+        okx: { hourlyRate: "0.00002000", poolKnown: true, pool: "1000" },
+      };
+    }
+
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/v1/borrow/summary") {
+        return jsonResponse({
+          ts: 1_780_000_000_000,
+          venues: {
+            binance: { status: "ok", assets: 65 },
+            okx: { status: "ok", assets: 66 },
+          },
+          assets: summaryAssets,
+        });
+      }
+      if (url.pathname === "/api/v1/borrow") {
+        return jsonResponse({
+          asset: url.searchParams.get("asset"),
+          ts: 1_780_000_000_000,
+          venues: {
+            binance: { status: "ok", listed: true, offers: [{ venue: "binance", hourlyRate: "0.00001250" }] },
+            okx: { status: "ok", listed: true, offers: [{ venue: "okx", hourlyRate: "0.00001000" }] },
+          },
+        });
+      }
+      return textResponse("not found", 404);
+    });
+
+    const client = new CountroomClient({ apiKey: TEST_API_KEY, fetch: fetchMock });
+    const { mcpClient, close } = await createConnectedMcpPair(client);
+
+    try {
+      // Summary filtered by venue='BINANCE' (case-insensitive):
+      // 1) filters venues to binance only
+      // 2) filters each coin's inner map to binance only (no okx leaks) and omits ONLY_OKX
+      // 3) caps 65 matching coins to DEFAULT_LIST_LIMIT (50) with totalEntries/truncated/hint
+      const res = await mcpClient.callTool({
+        name: "countroom_get_borrow",
+        arguments: { venue: "BINANCE" },
+      });
+      expect(res.isError).toBe(false);
+      const parsed = parseFirstTextContent(res as never) as {
+        venues: Record<string, unknown>;
+        assets: Record<string, Record<string, unknown>>;
+        totalEntries: number;
+        truncated: boolean;
+        hint: string;
+      };
+      expect(Object.keys(parsed.venues)).toEqual(["binance"]);
+      expect(parsed.totalEntries).toBe(65);
+      expect(parsed.truncated).toBe(true);
+      expect(parsed.hint).toContain("asset='BTC'");
+      expect(Object.keys(parsed.assets)).toHaveLength(50);
+      expect(parsed.assets.ONLY_OKX).toBeUndefined();
+      for (const inner of Object.values(parsed.assets)) {
+        expect(Object.keys(inner)).toEqual(["binance"]);
+      }
+
+      // AssetView (/api/v1/borrow?asset=BTC) normalizes lowercase asset and filters venues map cleanly
+      const assetRes = await mcpClient.callTool({
+        name: "countroom_get_borrow",
+        arguments: { asset: "btc", venue: "OKX" },
+      });
+      expect(assetRes.isError).toBe(false);
+      const assetParsed = parseFirstTextContent(assetRes as never) as {
+        asset: string;
+        venues: Record<string, unknown>;
+      };
+      expect(assetParsed.asset).toBe("BTC");
+      expect(Object.keys(assetParsed.venues)).toEqual(["okx"]);
+      expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+        "https://countroom.org/api/v1/borrow?asset=BTC",
+      );
+    } finally {
+      await close();
+    }
+  });
+
+  it("normalizes lowercase base/bases and uppercase venue/market across spreads, funding, quotes, and client helpers", async () => {
+    const seenUrls: string[] = [];
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const rawUrl = String(input);
+      seenUrls.push(rawUrl);
+      const url = new URL(rawUrl);
+      if (url.pathname === "/api/v1/rows") {
+        // Strict Go backend simulation: only uppercase base='BTC' and lowercase venue='binance' match!
+        const base = url.searchParams.get("base");
+        const venue = url.searchParams.get("venue");
+        const matches =
+          base === "BTC" && (!venue || venue === "binance")
+            ? [makeFixtureOpportunity({ base: "BTC" })]
+            : [];
+        return jsonResponse({ ts: 1, total: matches.length, rows: matches });
+      }
+      if (url.pathname === "/api/v1/funding") {
+        const base = url.searchParams.get("base");
+        const rows =
+          base === "BTC"
+            ? [{ venue: "binance", symbol: "BTCUSDT", base: "BTC", rate: 0.0001 }]
+            : base === "BTC,ETH"
+              ? [
+                  { venue: "binance", symbol: "BTCUSDT", base: "BTC", rate: 0.0001 },
+                  { venue: "binance", symbol: "ETHUSDT", base: "ETH", rate: 0.0002 },
+                ]
+              : [];
+        return jsonResponse(rows);
+      }
+      if (url.pathname === "/api/v1/quotes") {
+        return jsonResponse({ ts: 1, assets: { BTC: [], ETH: [] } });
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    const client = new CountroomClient({ apiKey: TEST_API_KEY, fetch: fetchMock });
+    const { mcpClient, close } = await createConnectedMcpPair(client);
+
+    try {
+      const spreads = await mcpClient.callTool({
+        name: "countroom_get_spreads",
+        arguments: { base: "btc", venue: "BINANCE", limit: 10 },
+      });
+      expect(spreads.isError).toBe(false);
+      const spreadsParsed = parseFirstTextContent(spreads as never) as {
+        rows: Opportunity[];
+      };
+      expect(spreadsParsed.rows).toHaveLength(1);
+
+      const fundingSingle = await mcpClient.callTool({
+        name: "countroom_get_funding",
+        arguments: { base: "btc" },
+      });
+      expect(fundingSingle.isError).toBe(false);
+      const fundingSingleParsed = parseFirstTextContent(fundingSingle as never) as {
+        data: unknown[];
+      };
+      expect(fundingSingleParsed.data).toHaveLength(1);
+
+      const fundingMulti = await mcpClient.callTool({
+        name: "countroom_get_funding",
+        arguments: { base: " btc , eth " },
+      });
+      expect(fundingMulti.isError).toBe(false);
+      const fundingMultiParsed = parseFirstTextContent(fundingMulti as never) as {
+        data: unknown[];
+      };
+      expect(fundingMultiParsed.data).toHaveLength(2);
+
+      await client.getQuotes({ bases: [" btc ", "eth"] });
+      await client.getOpportunities(" eth ");
+      await client.getFundingStats({ window: "7d", venue: " ByBit ", base: " sol " });
+      await client.getBorrow(" btc ", " OKX ");
+      await client.searchInstruments({ q: " pepe ", venue: " XT ", market: " PERP ", limit: 50 });
+
+      expect(seenUrls).toEqual([
+        "https://countroom.org/api/v1/rows?base=BTC&venue=binance&limit=10",
+        "https://countroom.org/api/v1/funding?base=BTC",
+        "https://countroom.org/api/v1/funding?base=BTC%2CETH",
+        "https://countroom.org/api/v1/quotes?bases=BTC%2CETH",
+        "https://countroom.org/api/v1/opportunities?base=ETH",
+        "https://countroom.org/api/v1/funding/stats?window=7d&venue=bybit&base=SOL",
+        "https://countroom.org/api/v1/borrow?asset=BTC&venue=okx",
+        "https://countroom.org/api/v1/instruments/search?q=pepe&venue=xt&market=perp&limit=50",
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("returns matches for late-alphabetical venues like venue='xt' past index 100 in countroom_search_instruments", async () => {
+    // Build 115 alphabetical BTC instruments before 'xt' + 2 'xt' instruments at index 115..116,
+    // mimicking compare.go's 100-item search cap across 59+ venues.
+    const allItems = Array.from({ length: 115 }, (_, idx) => {
+      const v = `venue${String(idx).padStart(3, "0")}`;
+      return {
+        key: `${v}:perp:BTCUSDT`,
+        venue: v,
+        market: "perp" as const,
+        symbol: "BTCUSDT",
+        base: "BTC",
+        quote: "USDT",
+        multiplier: 1,
+      };
+    });
+    allItems.push(
+      {
+        key: "xt:spot:BTC_USDT",
+        venue: "xt",
+        market: "spot" as unknown as "perp",
+        symbol: "BTC_USDT",
+        base: "BTC",
+        quote: "USDT",
+        multiplier: 1,
+      },
+      {
+        key: "xt:perp:BTC_USDT",
+        venue: "xt",
+        market: "perp",
+        symbol: "BTC_USDT",
+        base: "BTC",
+        quote: "USDT",
+        multiplier: 1,
+      },
+    );
+
+    const seenSearchUrls: URL[] = [];
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = new URL(String(input));
+      seenSearchUrls.push(url);
+      // Simulate pre-deploy compare.go server: ignores ?venue= param, matches all words in ?q=
+      // against base/symbol/venue/market, sorts by key, and truncates at ?limit= (max 100).
+      const words = (url.searchParams.get("q") ?? "")
+        .trim()
+        .toUpperCase()
+        .split(/\s+/)
+        .filter(Boolean);
+      const maxLimit = Math.min(Number(url.searchParams.get("limit") ?? "40"), 100);
+      const matched = allItems
+        .filter((h) =>
+          words.every(
+            (w) =>
+              h.base === w ||
+              h.symbol.toUpperCase().includes(w) ||
+              h.venue.toUpperCase().includes(w) ||
+              h.market.toUpperCase() === w,
+          ),
+        )
+        .slice(0, maxLimit);
+      return jsonResponse({ items: matched });
+    });
+
+    const client = new CountroomClient({ apiKey: TEST_API_KEY, fetch: fetchMock });
+    const { mcpClient, close } = await createConnectedMcpPair(client);
+
+    try {
+      const result = await mcpClient.callTool({
+        name: "countroom_search_instruments",
+        arguments: { q: "BTC", venue: "XT" },
+      });
+      expect(result.isError).toBe(false);
+      const parsed = parseFirstTextContent(result as never) as {
+        items: Array<{ key: string; venue: string }>;
+      };
+      expect(parsed.items.map((i) => i.key)).toEqual([
+        "xt:spot:BTC_USDT",
+        "xt:perp:BTC_USDT",
+      ]);
+
+      expect(seenSearchUrls).toHaveLength(1);
+      const searchUrl = seenSearchUrls[0]!;
+      expect(searchUrl.searchParams.get("venue")).toBe("xt");
+      expect(searchUrl.searchParams.get("limit")).toBe("100");
+      expect(searchUrl.searchParams.get("q")).toBe("BTC xt");
     } finally {
       await close();
     }

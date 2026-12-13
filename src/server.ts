@@ -15,7 +15,7 @@ import {
 } from "./client.js";
 
 export const SERVER_NAME = "@countroom/mcp-server";
-export const SERVER_VERSION = "0.1.1";
+export const SERVER_VERSION = "0.1.2";
 export const API_SPEC_RESOURCE_URI = "countroom://api-spec";
 
 const READ_ONLY_ANNOTATIONS = {
@@ -60,7 +60,7 @@ const API_SPEC_MARKDOWN = `# Countroom Market Data & Arbitrage API — Agent Ref
 - **WebSocket Stream:** wss://countroom.org/api/v2/ws
 
 ## Access Tiers
-- **Hosted Remote MCP (\`https://countroom.org/mcp\`):** Supports zero-key **OAuth 2.1 + PKCE (S256) + Dynamic Client Registration** (\`scope: mcp:read\`) for Cursor, Claude Code, Claude.ai / Desktop, Windsurf, and VS Code, plus optional \`Authorization: Bearer cr_live_...\` for headless/CI scripts. Requires an active **API Access ($100/mo)** subscription; public tool metadata is served unauthenticated at \`/.well-known/mcp/server-card.json\` and \`/.well-known/mcp.json\`.
+- **Hosted Remote MCP (\`https://countroom.org/mcp\`):** Supports zero-key **OAuth 2.1 + PKCE (S256) + Dynamic Client Registration** (\`scope: mcp:read\`) for Claude Code, Codex, Antigravity, Cursor, Claude.ai / Desktop, ChatGPT, and VS Code, plus optional \`Authorization: Bearer cr_live_...\` for headless/CI scripts. Requires an active **API Access ($100/mo)** subscription; public tool metadata is served unauthenticated at \`/.well-known/mcp/server-card.json\` and \`/.well-known/mcp.json\`.
 - **Local stdio MCP (\`@countroom/mcp-server\`) Free Public Mode (no API key required):** \`/api/v1/status\`, \`/api/v1/venues\`, \`/api/v1/preview\`.
 - **Full Market Data (requires \`COUNTROOM_API_KEY=cr_live_...\`):** spreads (\`/api/v1/rows\`, \`/api/v1/opportunities?base=\`), funding (\`/api/v1/funding\`, \`/api/v1/funding/stats\`), L2 order books (\`/api/v1/books\`), transfer networks (\`/api/v1/networks\`), margin borrow (\`/api/v1/borrow\`), depegs (\`/api/v1/depegs\`), and instrument search (\`/api/v1/instruments/search\`).
 - Countroom is strictly **read-only** — no trading endpoints exist and no exchange keys are ever accepted.
@@ -378,51 +378,118 @@ function filterFundingStats(
   };
 }
 
+const BORROW_SUMMARY_HINT =
+  "Pass asset='BTC' (or another ticker) for full spot-margin hourly borrow rates and pools.";
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 function filterBorrowByVenue(data: unknown, venue?: string): unknown {
-  const target = venue?.trim().toLowerCase();
-  if (!target || !data || typeof data !== "object") {
+  if (!isPlainRecord(data)) {
     return data;
   }
-  const obj = data as Record<string, unknown>;
-
-  if (Array.isArray(obj.venues)) {
-    return {
-      ...obj,
-      venues: obj.venues.filter((item) => {
-        if (typeof item === "string") {
-          return item.toLowerCase() === target;
-        }
-        if (item && typeof item === "object" && "venue" in item) {
-          return String((item as { venue: unknown }).venue).toLowerCase() === target;
-        }
-        return false;
-      }),
-    };
+  const target = venue?.trim().toLowerCase();
+  if (!target) {
+    return isPlainRecord(data.assets)
+      ? capLargeSummaryObject(data, BORROW_SUMMARY_HINT)
+      : data;
   }
 
-  if (obj.venues && typeof obj.venues === "object" && !Array.isArray(obj.venues)) {
-    const filtered: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj.venues as Record<string, unknown>)) {
+  let matchedStructure = false;
+  const out: Record<string, unknown> = { ...data };
+
+  if (Array.isArray(data.venues)) {
+    matchedStructure = true;
+    out.venues = data.venues.filter((item) => {
+      if (typeof item === "string") {
+        return item.toLowerCase() === target;
+      }
+      if (item && typeof item === "object" && "venue" in item) {
+        return String((item as { venue: unknown }).venue).toLowerCase() === target;
+      }
+      return false;
+    });
+  } else if (isPlainRecord(data.venues)) {
+    matchedStructure = true;
+    const filteredVenues: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(data.venues)) {
       if (k.toLowerCase() === target) {
-        filtered[k] = v;
+        filteredVenues[k] = v;
       }
     }
-    return { ...obj, venues: filtered };
+    out.venues = filteredVenues;
   }
 
-  if (Array.isArray(obj.rows)) {
-    return {
-      ...obj,
-      rows: obj.rows.filter((row) => {
-        if (row && typeof row === "object" && "venue" in row) {
-          return String((row as { venue: unknown }).venue).toLowerCase() === target;
+  if (isPlainRecord(data.assets)) {
+    matchedStructure = true;
+    const filteredAssets: Record<string, Record<string, unknown>> = {};
+    for (const [coin, perVenue] of Object.entries(data.assets)) {
+      if (isPlainRecord(perVenue)) {
+        const matchedVenues: Record<string, unknown> = {};
+        for (const [vKey, brief] of Object.entries(perVenue)) {
+          if (vKey.toLowerCase() === target) {
+            matchedVenues[vKey] = brief;
+          }
         }
-        return false;
-      }),
-    };
+        if (Object.keys(matchedVenues).length > 0) {
+          filteredAssets[coin] = matchedVenues;
+        }
+      }
+    }
+    out.assets = filteredAssets;
   }
 
-  return data;
+  if (Array.isArray(data.rows)) {
+    matchedStructure = true;
+    out.rows = data.rows.filter((row) => {
+      if (row && typeof row === "object" && "venue" in row) {
+        return String((row as { venue: unknown }).venue).toLowerCase() === target;
+      }
+      return false;
+    });
+  }
+
+  if (!matchedStructure) {
+    return data;
+  }
+
+  return isPlainRecord(out.assets)
+    ? capLargeSummaryObject(out, BORROW_SUMMARY_HINT)
+    : out;
+}
+
+const MAX_INSTRUMENT_SEARCH_WORDS = 8;
+const MAX_INSTRUMENT_SEARCH_BYTES = 128;
+
+function buildInstrumentSearchQuery(
+  rawQuery: string,
+  venue?: string,
+  market?: MarketType,
+): string {
+  let query = rawQuery.trim();
+  const normVenue = venue?.trim().toLowerCase();
+  const normMarket = market?.trim().toLowerCase();
+
+  for (const extra of [normVenue, normMarket]) {
+    if (!extra || /\s/.test(extra)) {
+      continue;
+    }
+    const words = query.split(/\s+/).filter(Boolean);
+    if (words.some((w) => w.toLowerCase() === extra)) {
+      continue;
+    }
+    const distinctWords = new Set(words.map((w) => w.toUpperCase()));
+    const candidate = `${query} ${extra}`;
+    if (
+      distinctWords.size < MAX_INSTRUMENT_SEARCH_WORDS &&
+      Buffer.byteLength(candidate, "utf8") <= MAX_INSTRUMENT_SEARCH_BYTES
+    ) {
+      query = candidate;
+    }
+  }
+
+  return query;
 }
 
 function filterInstrumentsResponse(
@@ -987,11 +1054,10 @@ export function createCountroomMcpServer(client: CountroomClient): McpServer {
         return missingApiKeyResult("countroom_search_instruments");
       }
       return runTool(async () => {
-        // When client-side venue/market filtering is requested, fetch up to 100
-        // candidates so matches aren't prematurely truncated before filtering.
+        const effectiveQuery = buildInstrumentSearchQuery(q, venue, market);
         const fetchLimit = venue || market ? 100 : limit;
         const res = await client.searchInstruments({
-          q,
+          q: effectiveQuery,
           venue,
           market,
           limit: fetchLimit,

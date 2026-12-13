@@ -1,6 +1,6 @@
 export const DEFAULT_BASE_URL = "https://countroom.org";
 
-export const USER_AGENT = "countroom-mcp/0.1.1";
+export const USER_AGENT = "countroom-mcp/0.1.2";
 
 /**
  * Safety flags from Countroom's API contract (https://countroom.org/llms-api.txt)
@@ -34,7 +34,8 @@ export type OpportunityKind =
   | "perp-spot"
   | "perp-perp"
   | "spot-margin"
-  | "perp-margin";
+  | "perp-margin"
+  | "cfd";
 
 export type ErrorReason =
   | "key_in_query"
@@ -272,9 +273,14 @@ export interface RowsQuery {
 }
 
 export interface FundingQuery {
-  base?: string;
+  base?: string | readonly string[];
   spot?: "shared";
   since?: number;
+}
+
+export interface QuotesQuery {
+  bases?: string | readonly string[];
+  all?: boolean;
 }
 
 export type FundingStatsWindow = "1d" | "3d" | "7d" | "14d" | "30d";
@@ -295,7 +301,7 @@ export interface DepegsQuery {
 export interface InstrumentSearchQuery {
   q: string;
   venue?: string;
-  market?: MarketType;
+  market?: MarketType | (string & {});
   limit?: number;
 }
 
@@ -426,6 +432,50 @@ function clampInteger(value: number, min: number, max: number): number {
     return max;
   }
   return truncated;
+}
+
+function normalizeUpper(value?: string): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed.toUpperCase() : undefined;
+}
+
+function normalizeLower(value?: string): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed.toLowerCase() : undefined;
+}
+
+function normalizeRowsMarket(value?: string): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const firstColon = trimmed.indexOf(":");
+  if (firstColon > 0) {
+    const secondColon = trimmed.indexOf(":", firstColon + 1);
+    if (secondColon > firstColon + 1) {
+      const venue = trimmed.slice(0, firstColon).trim().toLowerCase();
+      const market = trimmed.slice(firstColon + 1, secondColon).trim().toLowerCase();
+      const symbol = trimmed.slice(secondColon + 1).trim();
+      return `${venue}:${market}:${symbol}`;
+    }
+  }
+  return trimmed.toLowerCase();
+}
+
+function normalizeUpperCsv(
+  value?: string | readonly string[],
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const rawParts =
+    typeof value === "string"
+      ? value.split(",")
+      : value.flatMap((item) => String(item).split(","));
+  const cleaned = rawParts
+    .map((part) => part.trim().toUpperCase())
+    .filter(Boolean);
+  return cleaned.length > 0 ? cleaned.join(",") : undefined;
 }
 
 export class CountroomClient {
@@ -669,9 +719,9 @@ export class CountroomClient {
 
   getRows(params: RowsQuery): Promise<RequestResult<RowsResponse>> {
     const query: Record<string, string | number | undefined> = {
-      base: params.base?.trim(),
-      venue: params.venue?.trim(),
-      market: params.market?.trim(),
+      base: normalizeUpper(params.base),
+      venue: normalizeLower(params.venue),
+      market: normalizeRowsMarket(params.market),
       unusual:
         params.unusual !== undefined
           ? clampInteger(params.unusual, 1, 500)
@@ -686,15 +736,30 @@ export class CountroomClient {
 
   getOpportunities(base: string): Promise<RequestResult<RowsResponse>> {
     return this.request<RowsResponse>("/api/v1/opportunities", {
-      base: base.trim().toUpperCase(),
+      base: normalizeUpper(base),
     });
   }
 
   getFunding(params: FundingQuery = {}): Promise<RequestResult<unknown>> {
     return this.request<unknown>("/api/v1/funding", {
-      base: params.base?.trim(),
-      spot: params.spot,
+      base: normalizeUpperCsv(params.base),
+      spot: normalizeLower(params.spot),
       since: params.since !== undefined ? Math.trunc(params.since) : undefined,
+    });
+  }
+
+  getQuotes(
+    params: QuotesQuery | string | readonly string[] = {},
+  ): Promise<RequestResult<unknown>> {
+    if (typeof params === "string" || Array.isArray(params)) {
+      return this.request<unknown>("/api/v1/quotes", {
+        bases: normalizeUpperCsv(params),
+      });
+    }
+    const q = params as QuotesQuery;
+    return this.request<unknown>("/api/v1/quotes", {
+      bases: normalizeUpperCsv(q.bases),
+      all: q.all ? "1" : undefined,
     });
   }
 
@@ -703,11 +768,17 @@ export class CountroomClient {
   ): Promise<RequestResult<FundingStatsResponse>> {
     const query: Record<string, string | number | undefined> = {};
     if (params.window) {
-      query.window = params.window;
+      query.window = normalizeLower(params.window);
     } else if (params.days !== undefined) {
       query.window = `${params.days}d`;
     } else {
       query.window = "7d";
+    }
+    if (params.venue !== undefined) {
+      query.venue = normalizeLower(params.venue);
+    }
+    if (params.base !== undefined) {
+      query.base = normalizeUpper(params.base);
     }
     return this.request<FundingStatsResponse>("/api/v1/funding/stats", query);
   }
@@ -721,7 +792,7 @@ export class CountroomClient {
 
   getNetworks(asset: string): Promise<RequestResult<unknown>> {
     return this.request<unknown>("/api/v1/networks", {
-      asset: asset.trim(),
+      asset: normalizeUpper(asset),
     });
   }
 
@@ -729,9 +800,10 @@ export class CountroomClient {
     return this.request<unknown>("/api/v1/networks/summary");
   }
 
-  getBorrow(asset: string): Promise<RequestResult<unknown>> {
+  getBorrow(asset: string, venue?: string): Promise<RequestResult<unknown>> {
     return this.request<unknown>("/api/v1/borrow", {
-      asset: asset.trim(),
+      asset: normalizeUpper(asset),
+      venue: normalizeLower(venue),
     });
   }
 
@@ -741,7 +813,7 @@ export class CountroomClient {
 
   getDepegs(params: DepegsQuery = {}): Promise<RequestResult<unknown>> {
     return this.request<unknown>("/api/v1/depegs", {
-      kind: params.kind,
+      kind: normalizeLower(params.kind),
       place: params.place?.trim(),
       asset: params.asset?.trim(),
     });
@@ -752,8 +824,8 @@ export class CountroomClient {
   ): Promise<RequestResult<InstrumentSearchResponse>> {
     return this.request<InstrumentSearchResponse>("/api/v1/instruments/search", {
       q: params.q.trim(),
-      venue: params.venue?.trim(),
-      market: params.market,
+      venue: normalizeLower(params.venue),
+      market: normalizeLower(params.market),
       limit:
         params.limit !== undefined
           ? clampInteger(params.limit, 1, 100)

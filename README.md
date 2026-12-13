@@ -18,7 +18,7 @@ Official **Model Context Protocol (MCP)** server for [Countroom](https://countro
 
 ## Option 1: Hosted Remote MCP (Recommended — Zero Install, OAuth 2.1)
 
-Connect Cursor, Claude Code, Claude.ai / Desktop, Windsurf, or VS Code directly to **`https://countroom.org/mcp`** with **zero local packages and zero manual API key header** — automatic **OAuth 2.1 + PKCE + Dynamic Client Registration** (`scope: mcp:read`) handles browser sign-in and lets you revoke connected apps anytime in [Account → API](https://countroom.org/account?tab=api). Included in standalone **API Access ($100/mo)**.
+Connect Claude Code, Codex, Google Antigravity, Cursor, Claude.ai / Desktop, or VS Code directly to **`https://countroom.org/mcp`** with **zero local packages and zero manual API key header** — automatic **OAuth 2.1 + PKCE + Dynamic Client Registration** (`scope: mcp:read`) handles browser sign-in and lets you revoke connected apps anytime in [Account → API](https://countroom.org/account?tab=api). Included in standalone **API Access ($100/mo)**.
 
 - **Endpoint:** `https://countroom.org/mcp`
 - **Setup guide:** [https://countroom.org/mcp](https://countroom.org/mcp)
@@ -45,19 +45,45 @@ claude mcp add --transport http countroom https://countroom.org/mcp
 
 **Claude.ai / Claude Desktop:** `Settings -> Connectors -> Add custom connector` → Name `Countroom`, URL `https://countroom.org/mcp`.
 
-**Windsurf / VS Code:**
+**VS Code (`.vscode/mcp.json`):**
 
 ```json
 {
-  "mcpServers": {
+  "servers": {
     "countroom": {
-      "serverUrl": "https://countroom.org/mcp"
+      "type": "http",
+      "url": "https://countroom.org/mcp"
     }
   }
 }
 ```
 
-**Headless / CI / Codex (manual Bearer API key, no browser):**
+**Codex (automatic browser OAuth 2.1):**
+
+```bash
+codex mcp add countroom --url https://countroom.org/mcp
+codex mcp login countroom
+```
+
+**Google Antigravity (`agy mcp add` or `~/.gemini/config/mcp_config.json`):**
+
+```bash
+agy mcp add countroom https://countroom.org/mcp
+```
+
+Or in `~/.gemini/config/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "countroom": {
+      "url": "https://countroom.org/mcp"
+    }
+  }
+}
+```
+
+**Headless / CI (manual Bearer API key, no browser):**
 
 ```bash
 claude mcp add --transport http countroom \
@@ -133,9 +159,28 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 }
 ```
 
-### Windsurf
+### VS Code
 
-Add to `~/.codeium/windsurf/mcp_config.json`:
+Add to `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "countroom": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@countroom/mcp-server"],
+      "env": {
+        "COUNTROOM_API_KEY": "cr_live_your_key_optional"
+      }
+    }
+  }
+}
+```
+
+### Google Antigravity
+
+Add via CLI (`~/.gemini/config/mcp_config.json`) or edit `~/.gemini/config/mcp_config.json` directly:
 
 ```json
 {
@@ -151,7 +196,13 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
 }
 ```
 
-### Claude Code / Antigravity
+### Codex
+
+```bash
+codex mcp add countroom -- npx -y @countroom/mcp-server
+```
+
+### Claude Code
 
 Add via the Claude Code CLI (zero-key start):
 
@@ -165,7 +216,7 @@ Or with an API key:
 claude mcp add countroom -e COUNTROOM_API_KEY=cr_live_your_key -- npx -y @countroom/mcp-server
 ```
 
-Or add directly to your MCP JSON configuration (`.mcp.json` / Antigravity MCP config):
+Or add directly to `.mcp.json`:
 
 ```json
 {
